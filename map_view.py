@@ -1,9 +1,10 @@
 import json
-import os
-import pandas as pd
-import streamlit as st
-import pydeck as pdk
 from pathlib import Path
+
+import pandas as pd
+import pydeck as pdk
+import streamlit as st
+
 
 def parse_hex_color(hex_str, default_color):
     if not isinstance(hex_str, str):
@@ -20,10 +21,10 @@ def parse_hex_color(hex_str, default_color):
             return default_color
     return default_color
 
-def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, selected_shape=None, use_route_colors=True,):
+def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, selected_shapes=None, use_route_colors=True, show_stops=True,):
     layers = []
-    lats=[]
-    lons=[]
+    lats = []
+    lons = []
 
     shape_to_color = {}
     shape_to_name = {}
@@ -32,13 +33,13 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
         tr = tables_dict["trips.txt"]
         ro = tables_dict["routes.txt"]
 
-        if ("shape_id" in tr.columns and "route_id" in tr.columns and "route_id" in ro.columns):
+        if "shape_id" in tr.columns and "route_id" in tr.columns and "route_id" in ro.columns:
             tr_clean = (
                 tr[["shape_id", "route_id"]]
                 .dropna()
                 .drop_duplicates(subset=["shape_id"])
             )
-            merged = tr_clean.merge(ro, on='route_id', how="left")
+            merged = tr_clean.merge(ro, on="route_id", how="left")
 
             for _, row in merged.iterrows():
                 shp = str(row["shape_id"])
@@ -67,8 +68,8 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
             df_shapes["shape_pt_sequence"] = pd.to_numeric(df_shapes["shape_pt_sequence"], errors="coerce")
             df_shapes = df_shapes.dropna(subset=["shape_pt_lat", "shape_pt_lon", "shape_pt_sequence"])
 
-            if selected_shape and selected_shape != "All Shapes":
-                df_shapes = df_shapes[df_shapes["shape_id"] == selected_shape]
+            if selected_shapes is not None:
+                df_shapes = df_shapes[df_shapes["shape_id"].astype(str).isin([str(s) for s in selected_shapes])]
 
             if not df_shapes.empty:
                 df_shapes = df_shapes.sort_values(by=["shape_id", "shape_pt_sequence"])
@@ -102,29 +103,32 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
                         get_color="color",
                         width_scale=1,
                         width_min_pixels=3,
-                        pickable=True
+                        pickable=True,
                     )
                 )
                 lats.extend(df_shapes["shape_pt_lat"].tolist())
                 lons.extend(df_shapes["shape_pt_lon"].tolist())
 
-    if "stops.txt" in tables_dict:
+    if show_stops and "stops.txt" in tables_dict:
         df_stops = tables_dict["stops.txt"].copy()
         if {"stop_lat", "stop_lon", "stop_id"}.issubset(df_stops.columns) and not df_stops.empty:
             df_stops["stop_lat"] = pd.to_numeric(df_stops["stop_lat"], errors="coerce")
             df_stops["stop_lon"] = pd.to_numeric(df_stops["stop_lon"], errors="coerce")
             df_stops = df_stops.dropna(subset=["stop_lat", "stop_lon"])
 
-            if selected_shape and selected_shape != "All Shapes":
+            if selected_shapes is not None:
                 if "trips.txt" in tables_dict and "stop_times.txt" in tables_dict:
                     tr = tables_dict["trips.txt"]
                     st_df = tables_dict["stop_times.txt"]
                     if "shape_id" in tr.columns and "trip_id" in tr.columns and "trip_id" in st_df.columns:
-                        m_trips = tr[tr["shape_id"] == selected_shape]["trip_id"].unique()
+                        selected_shapes_str = [str(s) for s in selected_shapes]
+                        m_trips = tr[tr["shape_id"].astype(str).isin(selected_shapes_str)]["trip_id"].unique()
                         m_stops = st_df[st_df["trip_id"].isin(m_trips)]["stop_id"].unique()
                         if len(m_stops) > 0:
                             df_stops = df_stops[df_stops["stop_id"].isin(m_stops)]
-            
+                        else:
+                            df_stops = df_stops.iloc[0:0]
+
             if not df_stops.empty:
                 df_stops["feed"] = feed_label
                 df_stops["tooltip_text"] = (
@@ -133,17 +137,18 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
                     + "\nID: "
                     + df_stops["stop_id"].astype(str)
                 )
-                
+
                 layers.append(
                     pdk.Layer(
                         "ScatterplotLayer",
+                        id=f"{feed_label}_stops",
                         data=df_stops,
                         get_position=["stop_lon", "stop_lat"],
                         get_radius=20,
                         radius_min_pixels=4,
                         radius_max_pixels=8,
                         get_fill_color=stop_color,
-                        pickable=True
+                        pickable=True,
                     )
                 )
                 lats.extend(df_stops["stop_lat"].tolist())
@@ -155,10 +160,6 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
     st.subheader("Network Map View")
     has_a = bool(tables_a)
     has_b = bool(tables_b)
-
-    # if not has_a and not has_b:
-    #     st.info("Load Feed A or Feed B below to view map routes and stops.")
-    #     return
 
     mode_options = []
     if has_a:
@@ -176,7 +177,7 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
                 "Map Display Mode:",
                 mode_options,
                 horizontal=True,
-                key="dual_map_mode"
+                key="dual_map_mode",
             )
         else:
             map_mode = None
@@ -187,26 +188,21 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
     overlay_top = "Feed A"
 
     with m_col2:
-        c_rail, c_color = st.columns([1.2, 1], vertical_alignment="center")
+        c_rail, c_stops = st.columns([1.2, 1], vertical_alignment="center")
         with c_rail:
             show_rail_ref = st.checkbox(
-                "Metro System Refrence",
+                "Metro System Reference",
                 value=True,
-                help="Overlays LA Metro Rail and BRT Network"
+                help="Overlays LA Metro Rail and BRT Network",
             )
-        # with c_color:
-        #     use_route_colors = st.checkbox(
-        #         "Use route_color",
-        #         value=True,
-        #         help="Color routes by their GTFS route_color."
-        #     )
-        if map_mode == "Feed A" and "shapes.txt" in tables_a:
-            sh_a = sorted(tables_a["shapes.txt"]["shape_id"].unique()) if "shape_id" in tables_a["shapes.txt"].columns else []
-            selected_shape_a = st.selectbox("Filter Shape:", ["All Shapes"] + sh_a, key="sh_filter_a")
-        elif map_mode == "Feed B" and "shapes.txt" in tables_b:
-            sh_b = sorted(tables_b["shapes.txt"]["shape_id"].unique()) if "shape_id" in tables_b["shapes.txt"].columns else []
-            selected_shape_b = st.selectbox("Filter Shape:", ["All Shapes"] + sh_b, key="sh_filter_b")
-        elif map_mode == "Overlay Both":
+        with c_stops:
+            show_stops = st.checkbox(
+                "Show Stops",
+                value=True,
+                help="Toggle transit stop and station point markers on the map",
+            )
+
+        if map_mode == "Overlay Both":
             overlay_top = st.radio(
                 "Render on Top:",
                 ["Feed A", "Feed B"],
@@ -214,35 +210,61 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
                 key="overlay_layer_top",
                 help="Choose which feed's routes and stops appear above the other.",
             )
-        else:
-            overlay_top = "Feed A"
+
+    if map_mode in ["Feed A", "Overlay Both"] and has_a and "shapes.txt" in tables_a:
+        sh_a = sorted(tables_a["shapes.txt"]["shape_id"].dropna().unique().tolist()) if "shape_id" in tables_a["shapes.txt"].columns else []
+        if sh_a:
+            selected_shape_a = st.multiselect(
+                "Filter Visible Shapes (Feed A):",
+                options=sh_a,
+                default=sh_a,
+                help="Click 'x' on any shape to hide it from the map",
+                key="sh_filter_a",
+            )
+
+    if map_mode in ["Feed B", "Overlay Both"] and has_b and "shapes.txt" in tables_b:
+        sh_b = sorted(tables_b["shapes.txt"]["shape_id"].dropna().unique().tolist()) if "shape_id" in tables_b["shapes.txt"].columns else []
+        if sh_b:
+            selected_shape_b = st.multiselect(
+                "Filter Visible Shapes (Feed B):",
+                options=sh_b,
+                default=sh_b,
+                help="Click 'x' on any shape to hide it from the map",
+                key="sh_filter_b",
+            )
 
     layers_a, layers_b = [], []
     all_lats, all_lons = [], []
 
     if map_mode in ["Feed A", "Overlay Both"] and has_a:
         layers_a, lat_a, lon_a = process_feed_spatial(
-            tables_a, "Feed A", [0, 114, 206, 220], [0, 114, 206, 240], selected_shape_a,
+            tables_a,
+            "Feed A",
+            [0, 114, 206, 220],
+            [0, 114, 206, 240],
+            selected_shapes=selected_shape_a,
+            show_stops=show_stops,
         )
         all_lats.extend(lat_a)
         all_lons.extend(lon_a)
 
     if map_mode in ["Feed B", "Overlay Both"] and has_b:
         layers_b, lat_b, lon_b = process_feed_spatial(
-            tables_b, "Feed B", [235, 110, 30, 220], [235, 110, 30, 240], selected_shape_b,
+            tables_b,
+            "Feed B",
+            [235, 110, 30, 220],
+            [235, 110, 30, 240],
+            selected_shapes=selected_shape_b,
+            show_stops=show_stops,
         )
         all_lats.extend(lat_b)
         all_lons.extend(lon_b)
 
     if map_mode == "Overlay Both":
         if overlay_top == "Feed A":
-            all_layers = (
-                layers_b + layers_a
-            )  # Feed B on bottom, Feed A on top
+            all_layers = layers_b + layers_a  # Feed B on bottom, Feed A on top
         else:
-            all_layers = (
-                layers_a + layers_b
-            )  # Feed A on bottom, Feed B on top
+            all_layers = layers_a + layers_b  # Feed A on bottom, Feed B on top
     else:
         all_layers = layers_a + layers_b
 
@@ -266,7 +288,7 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
                         or props.get("route_desc")
                         or "Metro Rail"
                     )
-                    props["tooltip_text"] = f"Metro Reference\nLine:{line_name}"
+                    props["tooltip_text"] = f"Metro Reference\nLine: {line_name}"
 
                 rail_layers.append(
                     pdk.Layer(
@@ -307,7 +329,9 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
         pitch=0,
     )
 
-    deck_key = f"map_deck_{map_mode}_{selected_shape_a}_{selected_shape_b}_{len(all_layers)}"
+    count_a = len(selected_shape_a) if selected_shape_a is not None else "all"
+    count_b = len(selected_shape_b) if selected_shape_b is not None else "all"
+    deck_key = f"map_deck_{map_mode}_{count_a}_{count_b}_{show_stops}_{len(all_layers)}"
 
     st.pydeck_chart(
         pdk.Deck(
