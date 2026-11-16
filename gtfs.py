@@ -1,8 +1,12 @@
-import os
 import sys
+
 import pandas as pd
-from gtfs_utils import render_inline_cascader, render_inline_frequencies_cascader
-from history_log import render_history_sidebar, record_change
+
+from gtfs_utils import (create_gtfs_zip, get_gtfs_service_date_range,
+                        load_gtfs_tables, reload_single_table,
+                        render_inline_cascader,
+                        render_inline_frequencies_cascader)
+from history_log import record_change, render_history_sidebar
 
 if sys.platform == "win32":
     from asyncio.proactor_events import _ProactorBasePipeTransport
@@ -22,13 +26,13 @@ if sys.platform == "win32":
     )
     
 from pathlib import Path
+
 import streamlit as st
 
-from gtfs_utils import load_gtfs_tables, create_gtfs_zip, pick_folder, reload_single_table
-from map_view import render_dual_gtfs_map
-from validator import render_validator_ui
 from diff_view import render_diff_view
+from map_view import render_dual_gtfs_map
 from text_diff_view import render_text_diff_view
+from validator import render_validator_ui
 
 st.set_page_config(
     page_title="GTFS Feed Editor",
@@ -69,6 +73,21 @@ def handle_source_ingestion(prefix, title_label):
         key=f"{prefix}_uploader",
         help="Upload your gtfs.zip file containing standard GTFS files"
     )
+
+    current_tables = st.session_state.get(f"{prefix}_tables", {})
+    if current_tables:
+        date_range = get_gtfs_service_date_range(current_tables)
+        if date_range:
+            start_str, end_str, status = date_range
+            badge_color = "#10B981" if status == "Active" else ("#F59E0B" if status == "Upcoming" else "#64748B")
+            st.markdown(
+                f"<div style='font-size: 0.95rem; margin-top: -4px; margin-bottom: 10px; color: #CBD5E1;'>"
+                f"<b>Service Range:</b> {start_str} &ndash; {end_str} "
+                f"<span style='color: {badge_color}; font-weight: 700;'>({status})</span>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
+
     if uploaded_zip is not None:
         new_file_key = f"zip_{uploaded_zip.name}_{uploaded_zip.size}"
         new_source = uploaded_zip
