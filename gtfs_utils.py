@@ -1,9 +1,13 @@
 import io
 import zipfile
+from datetime import datetime
 from pathlib import Path
+
 import pandas as pd
 import streamlit as st
+
 from history_log import record_change
+
 
 def pick_folder():
     try:
@@ -26,7 +30,6 @@ def pick_folder():
 
 def load_gtfs_tables(source):
     tables = {}
-
     if isinstance(source, (str, Path)):
         p = Path(source)
         if not p.is_dir():
@@ -34,17 +37,24 @@ def load_gtfs_tables(source):
         for txt_file in p.glob("*.txt"):
             try:
                 tables[txt_file.name] = pd.read_csv(txt_file, dtype=str, keep_default_na=False)
+            except pd.errors.EmptyDataError:
+                continue  # Skip 0-byte placeholder files
             except Exception as e:
                 st.error(f"Error reading {txt_file.name}: {e}")
         return tables
-
     with zipfile.ZipFile(source, "r") as z:
         for file_info in z.infolist():
             if file_info.filename.endswith(".txt") and not file_info.filename.startswith("__MACOSX"):
                 clean_name = file_info.filename.split("/")[-1]
                 if clean_name:
-                    with z.open(file_info) as f:
-                        tables[clean_name] = pd.read_csv(f, dtype=str, keep_default_na=False)
+                    # Skip 0-byte files immediately
+                    if file_info.file_size == 0:
+                        continue
+                    try:
+                        with z.open(file_info) as f:
+                            tables[clean_name] = pd.read_csv(f, dtype=str, keep_default_na=False)
+                    except pd.errors.EmptyDataError:
+                        continue  # Skip files with only empty lines/whitespace
     return tables
 
 def create_gtfs_zip(tables_dict):
@@ -66,7 +76,10 @@ def reload_single_table(source_ref, filename):
                 target = matches[0]
             else:
                 return pd.DataFrame()
-        return pd.read_csv(target, dtype=str, keep_default_na=False)
+        try:
+            return pd.read_csv(target, dtype=str, keep_default_na=False)
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame()
     else:
         if hasattr(source_ref, "seek"):
             source_ref.seek(0)
@@ -75,8 +88,13 @@ def reload_single_table(source_ref, filename):
                 if not file_info.filename.startswith("__MACOSX"):
                     clean_name = file_info.filename.split("/")[-1]
                     if clean_name == filename:
-                        with z.open(file_info) as f:
-                            return pd.read_csv(f, dtype=str, keep_default_na=False)
+                        if file_info.file_size == 0:
+                            return pd.DataFrame()
+                        try:
+                            with z.open(file_info) as f:
+                                return pd.read_csv(f, dtype=str, keep_default_na=False)
+                        except pd.errors.EmptyDataError:
+                            return pd.DataFrame()
         return pd.DataFrame()
 
 def gtfs_time_to_seconds(time_str: str) -> int:
@@ -302,4 +320,67 @@ def render_inline_frequencies_cascader(prefix: str, tables: dict):
                 record_change(prefix, "frequencies.txt", f"Shifted all windows on Trip {chosen_trip} by {shift_all_min:+}m", new_freq_df)
                 st.success(f"Shifted all windows for Trip `{chosen_trip}` by {shift_all_min:+} min!")
                 st.rerun()
-                    
+
+def parse_gtfs_date(d_str: str):
+    try:
+        s = str(d_str).strip()
+        if len(s) == 8 and s.isdigit():
+            return datetime.strptime(s, "%Y%m%d")
+    except Exception:
+        pass
+    return None
+
+def get_gtfs_service_date_range(tables: dict):
+    if not tables:
+        return None
+
+    all_dates = []
+
+    if "calendar.txt" in tables and not tables["calendar.txt"].empty:
+        cal = tables["calendar.txt"]
+        for col in ["start_date", "end_date"]:
+            if col in cal.columns:
+                for val in cal[col].dropna():
+                    dt = parse_gtfs_date(val)
+                    if dt:
+                        all_dates.append(dt)
+
+    if "calendar_dates.txt" in tables and not tables["calendar_dates.txt"].empty:
+        cdates = tables["calendar_dates.txt"]
+        if "date" in cdates.columns:
+            valid_rows = cdates
+            if "exception_type" in cdates.columns:
+                added = cdates[cdates["exception_type"] != "2"]
+                if not added.empty:
+                    valid_rows = added
+            for val in valid_rows["date"].dropna():
+                dt = parse_gtfs_date(val)
+                if dt:
+                    all_dates.append(dt)
+
+    if not all_dates and "feed_info.txt" in tables and not tables["feed_info.txt"].empty:
+        finfo = tables["feed_info.txt"]
+        for col in ["feed_start_date", "feed_end_date"]:
+            if col in finfo.columns:
+                for val in finfo[col].dropna():
+                    dt = parse_gtfs_date(val)
+                    if dt:
+                        all_dates.append(dt)
+
+    if not all_dates:
+        return None
+
+    min_dt = min(all_dates)
+    max_dt = max(all_dates)
+    now = datetime.now()
+
+    if min_dt <= now <= max_dt:
+        status = "Active"
+    elif now < min_dt:
+        status = "Upcoming"
+    else:
+        status = "Expired"
+
+    fmt_start = f"{min_dt.strftime('%B')} {min_dt.day}, {min_dt.year}"
+    fmt_end = f"{max_dt.strftime('%B')} {max_dt.day}, {max_dt.year}"
+    return fmt_start, fmt_end, status
