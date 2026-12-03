@@ -21,7 +21,7 @@ def parse_hex_color(hex_str, default_color):
             return default_color
     return default_color
 
-def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, selected_shapes=None, use_route_colors=True, show_stops=True,):
+def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, selected_shapes=None, use_route_colors=True, show_stops=True,highlighted_shape=None,):
     layers = []
     lats = []
     lons = []
@@ -81,9 +81,21 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
                 path_data["feed"] = feed_label
                 path_data["shape_id_str"] = path_data["shape_id"].astype(str)
 
-                path_data["color"] = path_data["shape_id_str"].apply(
-                    lambda sid: shape_to_color.get(sid, line_color)
-                )
+                def resolve_line_color(sid):
+                    base_rgb = shape_to_color.get(sid, line_color)[:3]
+                    if highlighted_shape is None:
+                        return base_rgb + [220]
+                    if highlighted_shape == (feed_label, sid):
+                        return base_rgb + [255]
+                    return base_rgb + [35]
+
+                def resolve_line_width(sid):
+                    if highlighted_shape is None:
+                        return 3
+                    return 6 if highlighted_shape == (feed_label, sid) else 2
+
+                path_data["color"] = path_data["shape_id_str"].apply(resolve_line_color)
+                path_data["width"] = path_data["shape_id_str"].apply(resolve_line_width)
                 path_data["route_name"] = path_data["shape_id_str"].apply(
                     lambda sid: shape_to_name.get(sid, "N/A")
                 )
@@ -94,6 +106,12 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
                     + path_data["shape_id_str"]
                 )
 
+                if highlighted_shape is not None:
+                    path_data["_is_hl"] = path_data["shape_id_str"].apply(
+                        lambda sid: 1 if highlighted_shape == (feed_label, sid) else 0
+                    )
+                    path_data = path_data.sort_values("_is_hl").drop(columns=["_is_hl"])
+
                 layers.append(
                     pdk.Layer(
                         "PathLayer",
@@ -101,9 +119,13 @@ def process_feed_spatial(tables_dict, feed_label, line_color, stop_color, select
                         data=path_data,
                         get_path="path",
                         get_color="color",
+                        get_width="width",
+                        width_units=pdk.types.String("pixels"),
                         width_scale=1,
-                        width_min_pixels=3,
+                        width_min_pixels=2,
+                        width_max_pixels=10,
                         pickable=True,
+                        auto_highlight=True,
                     )
                 )
                 lats.extend(df_shapes["shape_pt_lat"].tolist())
@@ -233,6 +255,24 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
                 key="sh_filter_b",
             )
 
+    count_a = len(selected_shape_a) if selected_shape_a is not None else "all"
+    count_b = len(selected_shape_b) if selected_shape_b is not None else "all"
+    deck_key = f"map_deck_{map_mode}_{count_a}_{count_b}_{show_stops}_{show_rail_ref}_{overlay_top}"
+
+    highlighted_shape = None
+    deck_state = st.session_state.get(deck_key, {})
+    sel_objects = deck_state.get("selection", {}).get("objects", {})
+    for layer_id in ["Feed A_paths", "Feed B_paths"]:
+        if layer_id in sel_objects and sel_objects[layer_id]:
+            clicked_obj = sel_objects[layer_id][0]
+            highlighted_shape = (clicked_obj.get("feed"), str(clicked_obj.get("shape_id_str")))
+            st.caption(
+                f"🎯 **Highlighted:** `{clicked_obj.get('route_name')}` "
+                f"(Shape `{clicked_obj.get('shape_id_str')}` in {clicked_obj.get('feed')}) "
+                f"&mdash; *Click empty map space to reset*"
+            )
+            break
+
     layers_a, layers_b = [], []
     all_lats, all_lons = [], []
 
@@ -244,6 +284,7 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
             [0, 114, 206, 240],
             selected_shapes=selected_shape_a,
             show_stops=show_stops,
+            highlighted_shape=highlighted_shape,
         )
         all_lats.extend(lat_a)
         all_lons.extend(lon_a)
@@ -256,6 +297,7 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
             [235, 110, 30, 240],
             selected_shapes=selected_shape_b,
             show_stops=show_stops,
+            highlighted_shape=highlighted_shape,
         )
         all_lats.extend(lat_b)
         all_lons.extend(lon_b)
@@ -329,10 +371,6 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
         pitch=0,
     )
 
-    count_a = len(selected_shape_a) if selected_shape_a is not None else "all"
-    count_b = len(selected_shape_b) if selected_shape_b is not None else "all"
-    deck_key = f"map_deck_{map_mode}_{count_a}_{count_b}_{show_stops}_{len(all_layers)}"
-
     st.pydeck_chart(
         pdk.Deck(
             layers=all_layers,
@@ -342,4 +380,6 @@ def render_dual_gtfs_map(tables_a, tables_b, height=800):
         ),
         height=height,
         key=deck_key,
+        on_select="rerun",
+        selection_mode="single-object",
     )
