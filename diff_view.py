@@ -218,6 +218,32 @@ def render_diff_view(tables_a, tables_b, name_a="Feed A", name_b="Feed B"):
     else:
         display_df = merged_df
 
+    total_rows = len (display_df)
+    if total_rows == 0:
+        st.info("no rows match the selected filter.")
+
+    page_size = 1000
+    total_pages = max(1, (total_rows - 1) // page_size + 1)
+
+    if total_pages > 1:
+        p_col1, p_col2 = st.columns([1.2, 3], vertical_alignment="center")
+        with p_col1: 
+            page_num = st.number_input(
+                f"Page (1-{total_pages:,})",
+                min_value=1,
+                max_value=total_pages,
+                value=1,
+                step=1,
+                key=f"diff_page_{selected_file}_{diff_filter}",
+            )
+        with p_col2:
+            start_idx = (page_num - 1) * page_size
+            end_idx = min(start_idx + page_size, total_rows)
+            st.caption(
+                f"Showing rows **{start_idx + 1:,}-{end_idx:,}** of **{total_rows:,}** matching rows."
+            )
+        display_df = display_df.iloc[start_idx:end_idx]
+
     keys = summary["keys"]
     compare_cols = summary["compare_cols"]
 
@@ -293,10 +319,10 @@ def render_diff_view(tables_a, tables_b, name_a="Feed A", name_b="Feed B"):
         st.markdown(
             f"**{name_a}** &mdash; Showing `{len(slice_a):,}` aligned rows"
         )
-        st.dataframe(styled_a, width="stretch", height=600)
+        st.dataframe(styled_a, width="stretch", height=1050)
 
     with right_col:
         st.markdown(
             f"**{name_b}** &mdash; Showing `{len(slice_b):,}` aligned rows"
         )
-        st.dataframe(styled_b, width="stretch", height=600)
+        st.dataframe(styled_b, width="stretch", height=1050)
