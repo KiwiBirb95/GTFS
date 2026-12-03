@@ -40,6 +40,23 @@ st.set_page_config(
     layout='wide'
 )
 
+st.markdown(
+    """
+    <style>
+        /* Scales all rem-based fonts, buttons, inputs, and padding to 90% */
+        html {
+            font-size: 90% !important;
+        }
+        /* Optional: tighten top/side page padding slightly */
+        .block-container {
+            padding-top: 2rem !important;
+            padding-bottom: 2rem !important;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 render_history_sidebar()
 
 st.title("GTFS Feed Editor")
